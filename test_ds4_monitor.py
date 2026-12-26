@@ -35,6 +35,38 @@ def make_report(bluetooth=False, touch_count=1):
 
 
 class MonitorTests(unittest.TestCase):
+    def test_terminal_clears_each_line_when_direction_shrinks(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            terminal = monitor.Terminal()
+            terminal.interactive = True
+            terminal.show("D-pad: center\nL2: 100.0%")
+            output.seek(0)
+            output.truncate(0)
+            terminal.show("D-pad: up\nL2:   0.0%")
+        self.assertEqual(
+            output.getvalue(),
+            "\033[H\033[2KD-pad: up\n\033[2KL2:   0.0%\033[J")
+
+    def test_terminal_skips_unchanged_text(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            terminal = monitor.Terminal()
+            terminal.interactive = True
+            terminal.show("D-pad: center")
+            first_frame = output.getvalue()
+            terminal.show("D-pad: center")
+        self.assertEqual(output.getvalue(), first_frame)
+
+    def test_noninteractive_terminal_has_no_escape_sequences(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            terminal = monitor.Terminal()
+            terminal.interactive = False
+            terminal.show("D-pad: center")
+            terminal.show("D-pad: up")
+        self.assertEqual(output.getvalue(), "D-pad: center\n\nD-pad: up\n\n")
+
     def test_signed_axis_endpoints(self):
         self.assertEqual(monitor.normalize_axis(0), -1)
         self.assertEqual(monitor.normalize_axis(255), 1)

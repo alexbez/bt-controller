@@ -117,7 +117,8 @@ class Terminal:
             return
         if self.interactive:
             prefix = "\033[?25l\033[2J\033[H" if self.previous is None else "\033[H"
-            print(prefix + text + "\033[J", end="", flush=True)
+            cleared_text = "\n".join("\033[2K" + line for line in text.split("\n"))
+            print(prefix + cleared_text + "\033[J", end="", flush=True)
         else:
             print(text + "\n", flush=True)
         self.previous = text
