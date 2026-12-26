@@ -1,8 +1,52 @@
-# DualShock 4 Controller Monitor
+# macOS Controller Monitors
 
 A Python terminal monitor for the Sony DUALSHOCK 4 CUH-ZCT1U controller on macOS. It reads the connected controller through `hidapi`; macOS handles Bluetooth pairing and connection.
 
-## What it displays
+Also includes a wired **MY-POWER 2In1 USB Joystick (`0E8F:0003`)** monitor.
+Both scripts use the same environment and `requirements.txt`.
+
+## MY-POWER wired USB joystick
+
+Connect the joystick to your Mac over USB, then run:
+
+```zsh
+.venv/bin/python mypower_monitor.py
+```
+
+If the environment is not installed yet, follow the setup section below first.
+No Bluetooth pairing, additional driver, or extra Python package is required.
+Press **Ctrl+C** to stop. The monitor automatically retries after unplug/replug.
+
+It shows all 12 numbered buttons, the eight-way D-pad, four axes (`X`, `Y`,
+`Z`, `Rz`) with normalized and raw values, and the complete raw HID report.
+The decoder follows the HID descriptor read from the attached MY-POWER device:
+eight input bytes, without a report-ID prefix. Undefined/vendor bytes are shown
+without inventing meanings. Other report lengths produce a visible warning.
+Physical button labels and stick assignments are not assumed. If sticks act
+like buttons or the D-pad, try the controller's Analog/Mode button, if present.
+There is no battery, motion, or touch telemetry in this device's descriptor.
+
+```zsh
+.venv/bin/python mypower_monitor.py --list
+.venv/bin/python mypower_monitor.py --index 0 --rate 30 --deadzone 0.08
+.venv/bin/python mypower_monitor.py --duration 10
+```
+
+`--index` selects a zero-based device from `--list`; indices can change after
+reconnecting. `--rate` accepts 0 exclusive to 120 inclusive (default 20 Hz);
+`--deadzone` accepts 0 inclusive to 1 exclusive (default 0.05).
+`--duration` optionally stops after a positive number of seconds.
+Idle controllers are not treated as disconnected merely for sending no reports.
+The display samples the latest state, so very brief presses between refreshes
+can be missed. Non-interactive output prints changed snapshots rather than
+terminal redraw sequences.
+
+If it is not detected, check the USB cable/adapter and close games or other
+controller tools. For access errors, check **System Settings → Privacy &
+Security → Input Monitoring** for your terminal, then restart the terminal.
+The monitor only reads input; it does not send configuration or output reports.
+
+## What the DualShock 4 monitor displays
 
 - Buttons, D-pad, both analog sticks, and L2/R2 trigger pressure.
 - Estimated battery percentage, charging status, and USB power connection.
