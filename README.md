@@ -121,3 +121,114 @@ python -m unittest -v
 ```
 
 Tests use synthetic HID reports and do not require a connected controller.
+
+## ESP32 C++ Bluetooth monitor
+
+The standalone ESP-IDF firmware is in `esp32/main/ds4_monitor.cpp`. It pairs
+directly with the DS4, without a PC Bluetooth connection, and displays the
+same controls, battery/charging/USB-power status, raw and nominally scaled
+motion readings, and both touch contacts with IDs and absolute coordinates.
+The Python monitor is unchanged.
+
+### Hardware and toolchain
+
+- Use an **original ESP32**, such as an ESP32-WROOM-32 or ESP32-WROVER DevKit,
+  with at least 4 MB flash. DS4 uses **Bluetooth Classic (BR/EDR)**; ESP32-S2,
+  S3, C3, C6, and other BLE-only variants cannot connect to it.
+- Install [ESP-IDF 5.5](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32/get-started/)
+  and activate its environment in your terminal.
+- Git and internet access are needed for the first build. CMake downloads a
+  pinned [Bluepad32](https://github.com/ricardoquesada/bluepad32) revision and
+  its BTstack submodule into the ignored build directory.
+- This is an **ESP-IDF project**, not an Arduino sketch; the ordinary Arduino
+  ESP32 core alone is not enough. No extra Bluetooth module or wiring is needed.
+
+### PlatformIO project
+
+Open the **`esp32/` folder** in VS Code with the PlatformIO IDE extension
+installed. Its `platformio.ini` selects an original ESP32 Dev Module
+(`esp32dev`) and pins Espressif32 6.13.0 / ESP-IDF 5.5.3. PlatformIO manages its
+own toolchain, so you do **not** need to activate a separate ESP-IDF installation.
+The project reuses `main/ds4_monitor.cpp` and the existing CMake configuration;
+Bluepad32 and BTstack are downloaded automatically on the first build.
+
+Use PlatformIO's **Build**, **Upload**, and **Monitor** actions, or run these
+commands from the repository root in a terminal where `pio` is available:
+
+```zsh
+pio run -d esp32
+pio run -d esp32 -t upload
+pio device monitor -d esp32
+```
+
+Upload overwrites the firmware on the selected board. If several serial
+devices are connected, pass `--upload-port /dev/cu.YOUR_ESP32_PORT` to the
+upload command and `--port /dev/cu.YOUR_ESP32_PORT` to the monitor command.
+Replace that example with the actual device shown by `pio device list`.
+Exit PlatformIO's monitor with **Ctrl+C**. The monitor baud rate is already
+configured as 921600. After uploading, pair using SHARE + PS as described below.
+
+For a different original-ESP32 board, change `board` to its PlatformIO board
+ID. Do not select an ESP32-S3/C3 or other BLE-only chip. The C++ decoder adapter
+in `tests/` is host-only and is exercised by the repository's Python test suite,
+not by `pio test`.
+
+### Build, flash, and pair
+
+From the repository root, with the ESP-IDF environment active:
+
+```zsh
+idf.py -C esp32 set-target esp32
+idf.py -C esp32 build
+idf.py -C esp32 flash monitor
+```
+
+To select a port explicitly, use `idf.py -C esp32 -p /dev/cu.YOUR_ESP32_PORT flash monitor`,
+replacing the port with your board's actual serial device. Flashing overwrites
+the firmware already on that board.
+
+1. Connect the ESP32 to your computer with a USB data cable and open its monitor.
+2. Disconnect the DS4 USB cable. Disconnect it from your Mac/console, or turn
+   off Bluetooth on the competing host while pairing.
+3. Hold **SHARE + PS** until the controller light bar flashes.
+4. The ESP32 scans and pairs automatically. Its USB serial output shows the inputs.
+5. Bond keys are retained across reboots. Press **PS** to reconnect; if it
+   connects to another host instead, repeat SHARE + PS pairing.
+
+Serial output uses **921600 baud** to accommodate the multi-line telemetry.
+`idf.py monitor` reads that rate from the project configuration. Boot ROM output
+may appear garbled because it uses 115200 baud. Exit the monitor with **Ctrl+]**.
+The ESP32 can run independently with USB power; the computer is only needed to
+flash it and view serial telemetry.
+
+### Configuration and behavior
+
+Edit the constants near the top of `esp32/main/ds4_monitor.cpp`, then rebuild:
+
+- `kRefreshMs = 50`: maximum display rate of 20 Hz. Slow serial connections
+  may reduce the actual rate; snapshots are coalesced instead of blocking Bluetooth.
+- `kDeadzone = 0.05f`: same stick deadzone as the Python monitor.
+- `kAnsiDisplay = false`: scrolling output by default; set true to redraw
+  in place in an ANSI-capable terminal.
+- `kForgetBondsOnBoot = false`: normally leave false. If pairing gets stuck,
+  set true and flash/boot once, then restore false and reflash before pairing.
+  This removes the ESP32's saved Bluetooth bonds, not the Mac's.
+
+The firmware monitors one Sony DS4 (`054c:05c4` or `054c:09cc`) at a time,
+clears telemetry after disconnection, and continues waiting for a reconnect.
+Touch state is retained when an input packet has no new touch frame. Basic
+reports are marked as missing advanced telemetry rather than showing invented
+values. Battery estimates and nominal, uncalibrated motion units match Python.
+The display samples current state; very brief presses between refreshes can
+be missed. The controller must be paired again when switching back to the Mac.
+
+Bluepad32 is Apache-2.0 licensed; its BTstack dependency has separate licensing,
+including commercial licensing requirements for closed-source ESP32 products.
+Review the upstream licenses before distributing firmware.
+
+### ESP32 decoder tests
+
+`python -m unittest -v` also compiles the firmware's decoder with the host `c++`
+compiler and checks it against Python using synthetic and randomized reports.
+These tests do not require ESP-IDF or hardware; they skip if no C++ compiler is
+installed. They do not verify radio pairing or replace a target firmware build.

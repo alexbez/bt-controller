@@ -2,3 +2,9 @@
 __pycache__/
 *.py[cod]
 .DS_Store
+esp32/build/
+esp32/sdkconfig
+esp32/sdkconfig.old
+esp32/.pio/
+esp32/sdkconfig.esp32dev
+esp32/sdkconfig.esp32dev.old
