@@ -64,7 +64,7 @@ def snapshot(name, state, deadzone):
         "Ctrl+C to stop",
         "",
     ]
-    buttons = [f"{label}: {'DOWN' if down else '--'}"
+    buttons = [f"{label}: {'DOWN' if down else '--':4}"
                for label, down in state["buttons"].items()]
     for offset in range(0, len(buttons), 4):
         lines.append("  ".join(buttons[offset:offset + 4]))

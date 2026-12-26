@@ -176,6 +176,26 @@ class MonitorTests(unittest.TestCase):
         self.assertIn("Finger 1: DOWN", text)
         self.assertIn("Finger 2: --", text)
 
+    def test_button_labels_stay_fixed_when_pressed_and_released(self):
+        state = parse_report(make_report())
+        state["buttons"] = dict.fromkeys(state["buttons"], False)
+        released = monitor.snapshot("DS4", state, 0.05).splitlines()
+        positions = {}
+        for label in state["buttons"]:
+            marker = f"{label}: "
+            row = next(i for i, line in enumerate(released) if marker in line)
+            positions[label] = (row, released[row].index(marker))
+        for pressed in state["buttons"]:
+            with self.subTest(button=pressed):
+                state["buttons"][pressed] = True
+                lines = monitor.snapshot("DS4", state, 0.05).splitlines()
+                for label, (row, column) in positions.items():
+                    self.assertEqual(lines[row].index(f"{label}: "), column)
+                    self.assertEqual(len(lines[row]), len(released[row]))
+                state["buttons"][pressed] = False
+                self.assertEqual(
+                    monitor.snapshot("DS4", state, 0.05).splitlines(), released)
+
     def test_extended_request_failure_keeps_device_open(self):
         device = Mock()
         device.get_feature_report.side_effect = OSError("unsupported")
