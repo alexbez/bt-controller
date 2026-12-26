@@ -122,7 +122,94 @@ python -m unittest -v
 
 Tests use synthetic HID reports and do not require a connected controller.
 
-## ESP32 C++ Bluetooth monitor
+## ESP32 Arduino Bluetooth monitor
+
+The Arduino-framework variant is in **`esp32-arduino/`** and targets the
+**LilyGO TTGO T-Display V1.1**: original ESP32, 4 MB flash, built-in 1.14-inch
+135 × 240 ST7789 color display. PlatformIO selects `lilygo-t-display`.
+This is **not** the T-Display-S3 or a LoRa/OLED board. ESP32-S3, C3, and other
+BLE-only chips cannot connect to a DS4 over Bluetooth Classic.
+The original ESP-IDF variant remains in **`esp32/`**, unchanged.
+
+Open `esp32-arduino/` in PlatformIO, or run from the repository root:
+
+```zsh
+pio run -d esp32-arduino
+pio run -d esp32-arduino -t upload
+pio device monitor -d esp32-arduino
+```
+
+The first build downloads the pinned **Bluepad32-enabled Arduino core** and
+**TFT_eSPI 2.5.43**. Display configuration lives in `esp32-arduino/platformio.ini`;
+no edits to TFT_eSPI's installed headers are needed. It uses the original
+T-Display pinout: MOSI 19, SCLK 18, CS 5, DC 16, reset 23, and backlight 4.
+Bluepad32 is bundled with this core: installing it as an ordinary Arduino
+library on top of the stock ESP32 core is not sufficient. The PlatformIO
+configuration uses a commit-pinned, PlatformIO-compatible repackaging from
+[`maxgerhardt/pio-framework-bluepad32`](https://github.com/maxgerhardt/pio-framework-bluepad32).
+This is an Arduino-only framework build, not Arduino as an ESP-IDF component.
+It does not change the existing ESP-IDF toolchain or project configuration.
+
+If using the isolated Python 3.12 PlatformIO environment created locally for
+the ESP-IDF build, replace `pio` above with this command prefix:
+
+```zsh
+PLATFORMIO_CORE_DIR="$PWD/esp32/.pio/core" \
+PLATFORMIO_PACKAGES_DIR="$HOME/.platformio/packages" \
+PLATFORMIO_PLATFORMS_DIR="$HOME/.platformio/platforms" \
+esp32/.pio/penv/bin/pio run -d esp32-arduino
+```
+
+The firmware uses Arduino `setup()`, `loop()`, and `Serial` at **921600 baud**.
+It retains the same buttons, sticks, triggers, battery/charging/USB status,
+raw and nominally scaled motion, and both touch contacts as the ESP-IDF
+monitor. It shares `esp32/main/ds4_reports.hpp`, so keep both directories
+together. A Bluetooth-thread raw-report observer preserves telemetry that
+the standard Bluepad32 Arduino controller API does not expose. Snapshots are
+coalesced through a one-item queue; both Serial printing and screen drawing
+run only in Arduino's loop, not on the Bluetooth task.
+
+### Built-in display
+
+The screen uses landscape orientation (240 × 135) and three pages:
+
+1. **Controls**: all buttons (`1` means pressed), D-pad, normalized sticks,
+   trigger percentages, and controller battery estimate / USB power.
+2. **Motion**: charging status, gyroscope and accelerometer readings with
+   units and raw values. Scaling is nominal and uncalibrated.
+3. **Touch / raw**: raw sticks and triggers, plus both touch contacts,
+   tracking IDs, and coordinates.
+
+Press the onboard **GPIO0 button** for the next page or the **GPIO35 button**
+for the previous page. Buttons are debounced and wrap between pages; holding
+one does not repeatedly change pages. Do not hold GPIO0 during reset/power-on,
+as it is also the ESP32 bootloader button.
+
+All pages show pairing/connection messages when appropriate. Basic input
+reports explicitly mark unavailable battery, motion, and touch data rather
+than displaying invented readings. Disconnecting clears the displayed state.
+Screen navigation also works while no new controller reports arrive, and
+does not affect the complete Serial telemetry stream.
+
+The screen uses a 32.4 KB, 8-bit framebuffer to reduce redraw flicker. If that
+allocation fails, it logs a Serial warning and draws directly instead.
+No external display wiring is required; the board can operate on USB power
+without a computer after flashing.
+
+Pair with **SHARE + PS**, then press **PS** to reconnect after reboot. Disconnect
+the DS4 from your Mac/console first. The Arduino monitor accepts one Sony DS4
+(`054c:05c4` or `054c:09cc`) and ignores virtual touchpad devices. Adjust
+`kRefreshMs`, `kDeadzone`, `kAnsiDisplay`, or `kForgetBondsOnBoot` in
+`esp32-arduino/src/main.cpp`. Leave bond reset disabled except for a deliberate
+one-boot pairing reset. Uploading overwrites the board's current firmware;
+the two variants are separate builds, not simultaneous firmware.
+
+Run `python -m unittest -v` for decoder tests and mocked Arduino lifecycle,
+screen layout, telemetry-page, and button-navigation tests. These do not test
+physical Bluetooth pairing or the actual LCD. Bluepad32 and BTstack
+licensing considerations described below also apply to the Arduino variant.
+
+## ESP32 ESP-IDF C++ Bluetooth monitor
 
 The standalone ESP-IDF firmware is in `esp32/main/ds4_monitor.cpp`. It pairs
 directly with the DS4, without a PC Bluetooth connection, and displays the
