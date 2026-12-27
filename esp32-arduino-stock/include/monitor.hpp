@@ -5,7 +5,7 @@
 
 namespace monitor {
 constexpr uint32_t kRefreshMs = 50;
-constexpr unsigned kPageCount = 4;
+constexpr unsigned kPageCount = 6;
 
 inline int hexDigit(char c) {
     if (c >= '0' && c <= '9') return c - '0';

@@ -52,7 +52,7 @@ void help() {
         "Classic discovery runs before connecting; reset the board to scan again.\n"
         "Unplug controller USB, hold SHARE+PS until flashing.\n"
         "GPIO0: previous page; GPIO35: next page. Release GPIO0 before reset.\n"
-        "Pages: controls, motion (uncalibrated), touchpad, link.\n"
+        "Pages: buttons, sticks, gyro, accel, touchpad, link.\n"
         "Serial telemetry is sampled at 5 Hz; TFT at 20 Hz.");
     Serial.printf("Configured DS4: %s\n", target);
 }
@@ -101,76 +101,92 @@ const char* direction(const ps4_button_t& b) {
 }
 
 void touchLine(unsigned finger, bool down, int x, int y) {
-    if (down) frame.printf("Finger %u: %4d %3d\n", finger, x, y);
-    else frame.printf("Finger %u: --\n", finger);
+    if (down) frame.printf("F%u: %4d,%3d DOWN\n", finger, x, y);
+    else frame.printf("F%u: --\n", finger);
 }
 
 void render(const ps4_t& s, const monitor::Session& link, uint32_t now) {
     if (!screenReady) return;
-    constexpr const char* titles[] = {"CONTROLS", "MOTION", "TOUCHPAD", "LINK"};
+    constexpr const char* titles[] = {"BUTTONS", "STICKS", "GYRO", "ACCEL", "TOUCHPAD", "LINK"};
+    static_assert(sizeof(titles) / sizeof(titles[0]) == monitor::kPageCount,
+                  "Each display page needs a title");
     frame.fillSprite(TFT_BLACK);
-    frame.setTextSize(1);
+    frame.setTextFont(1);
+    frame.setTextSize(2);
+    frame.setTextWrap(false, false);
     frame.setTextColor(TFT_CYAN, TFT_BLACK);
     frame.setCursor(0, 0);
-    frame.printf("DS4  %s  %u/4\n", titles[page], page + 1);
+    frame.printf("DS4 %s %u/%u\n", titles[page], page + 1, monitor::kPageCount);
     frame.setTextColor(TFT_WHITE, TFT_BLACK);
+    // Font 1 at 2x uses 12x16 cells: 20 columns and six body rows.
+    frame.setCursor(0, 20);
     if (!started) {
         frame.println("Startup failed");
         frame.println(target);
-        frame.println("Check serial at 115200");
+        frame.println("Check serial:115200");
     } else if (!link.connected) {
-        frame.println(bluetooth::discoveryBusy() ? "Scanning Bluetooth..." : "Waiting for controller");
+        frame.println(bluetooth::discoveryBusy() ? "Scanning Bluetooth" : "Waiting for DS4");
         frame.println(target);
-        frame.println("Unplug controller USB");
-        frame.println("Hold SHARE + PS to pair");
-        frame.println("Press PS to reconnect");
+        frame.println("Unplug DS4 USB");
+        frame.println("Hold SHARE+PS");
+        frame.println("PS: reconnect");
     } else if (!link.hasReport) {
-        frame.println("Connected; awaiting input");
+        frame.println("Connected");
+        frame.println("Awaiting input...");
     } else if (page == 0) {
         const auto& b = s.button;
-        const auto& a = s.analog;
-        frame.printf("D-pad: %s\n", direction(b));
+        frame.printf("Dpad:%s\n", direction(b));
         frame.printf("SQ:%u X:%u O:%u TRI:%u\n", b.square, b.cross, b.circle, b.triangle);
-        frame.printf("L1:%u R1:%u L2:%u R2:%u\n", b.l1, b.r1, b.l2, b.r2);
-        frame.printf("SH:%u OPT:%u L3:%u R3:%u\n", b.share, b.options, b.l3, b.r3);
-        frame.printf("PS:%u Touch click:%u\n", b.ps, b.touchpad);
-        frame.printf("L: %+.2f %+.2f\n", monitor::axis(a.stick.lx), monitor::axis(a.stick.ly));
-        frame.printf("R: %+.2f %+.2f\n", monitor::axis(a.stick.rx), monitor::axis(a.stick.ry));
-        frame.printf("L2:%3u/255  R2:%3u/255\n", a.button.l2, a.button.r2);
+        frame.printf("L1:%u R1:%u\n", b.l1, b.r1);
+        frame.printf("L2:%u R2:%u\n", b.l2, b.r2);
+        frame.printf("SH:%u OPT:%u PS:%u\n", b.share, b.options, b.ps);
+        frame.printf("L3:%u R3:%u TP:%u\n", b.l3, b.r3, b.touchpad);
     } else if (page == 1) {
-        const auto& g = s.sensor.gyroscope;
-        const auto& a = s.sensor.accelerometer;
-        frame.println("Gyro XYZ (deg/s)");
-        frame.printf("%+.1f %+.1f %+.1f\n", g.x / 16.0, g.y / 16.0, g.z / 16.0);
-        frame.printf("raw %d %d %d\n", g.x, g.y, g.z);
-        frame.println("Accel XYZ (g)");
-        frame.printf("%+.2f %+.2f %+.2f\n", a.x / 8192.0, a.y / 8192.0, a.z / 8192.0);
-        frame.printf("raw %d %d %d\n", a.x, a.y, a.z);
-        frame.println("Nominal / uncalibrated");
+        const auto& a = s.analog;
+        frame.printf("LX:%+.2f LY:%+.2f\n", monitor::axis(a.stick.lx), monitor::axis(a.stick.ly));
+        frame.printf("RX:%+.2f RY:%+.2f\n", monitor::axis(a.stick.rx), monitor::axis(a.stick.ry));
+        frame.printf("L2:%3u/255\n", a.button.l2);
+        frame.printf("R2:%3u/255\n", a.button.r2);
+        frame.println("Up is negative Y");
+        frame.println("Deadzone: 5%");
     } else if (page == 2) {
+        const auto& g = s.sensor.gyroscope;
+        frame.println("deg/s        raw");
+        frame.printf("X:%+7.1f %6d\n", g.x / 16.0, g.x);
+        frame.printf("Y:%+7.1f %6d\n", g.y / 16.0, g.y);
+        frame.printf("Z:%+7.1f %6d\n", g.z / 16.0, g.z);
+        frame.println("Nominal scale");
+        frame.println("Uncalibrated");
+    } else if (page == 3) {
+        const auto& a = s.sensor.accelerometer;
+        frame.println("g            raw");
+        frame.printf("X:%+5.2f %6d\n", a.x / 8192.0, a.x);
+        frame.printf("Y:%+5.2f %6d\n", a.y / 8192.0, a.y);
+        frame.printf("Z:%+5.2f %6d\n", a.z / 8192.0, a.z);
+        frame.println("Nominal scale");
+        frame.println("Uncalibrated");
+    } else if (page == 4) {
         const auto& t = s.touchpad;
-        frame.println("1920 x 942; top-left origin");
+        frame.println("1920 x 942");
         frame.println("X right; Y down");
         touchLine(1, t.finger_1_touching, t.finger_1_x, t.finger_1_y);
         touchLine(2, t.finger_2_touching, t.finger_2_x, t.finger_2_y);
-        frame.printf("Touchpad click: %u\n", s.button.touchpad);
-        frame.println("Library first-frame sample");
-        frame.println("Contact IDs not exposed");
+        frame.printf("Touch click:%u\n", s.button.touchpad);
+        frame.println("First-frame sample");
     } else {
         const bool cable = s.status.charging;
         const int percent = monitor::batteryPercent(s.status.battery, cable);
         frame.println(target);
         if (percent < 0) frame.println("Battery: unknown");
         else frame.printf("Battery: ~%d%% (%u)\n", percent, s.status.battery);
-        frame.println(monitor::batteryStatus(s.status.battery, cable));
-        frame.printf("USB power: %s\n", cable ? "yes" : "no");
+        frame.printf("%s USB:%s\n", monitor::batteryStatus(s.status.battery, cable), cable ? "yes" : "no");
         frame.printf("Reports: %lu\n", static_cast<unsigned long>(link.sequence));
-        frame.printf("Last report: %lu ms ago\n", static_cast<unsigned long>(now - link.lastReportAt));
-        frame.println("Transport: Bluetooth Classic");
+        frame.printf("Age:%lums\n", static_cast<unsigned long>(now - link.lastReportAt));
+        frame.println("Bluetooth Classic");
     }
     frame.setTextColor(TFT_DARKGREY, TFT_BLACK);
-    frame.setCursor(0, 127);
-    frame.print("GPIO0 <   page   > GPIO35");
+    frame.setCursor(0, 119);
+    frame.print("GPIO0 <  > GPIO35");
     frame.pushSprite(0, 0);
 }
 
@@ -238,8 +254,9 @@ void setup() {
     frame.setColorDepth(16);
     screenReady = frame.createSprite(240, 135) != nullptr;
     if (!screenReady) {
+        tft.setTextSize(2);
         tft.setTextColor(TFT_RED, TFT_BLACK);
-        tft.println("Display allocation failed");
+        tft.println("Display failed");
         Serial.println("Display allocation failed; serial monitor remains available.");
     }
     help();

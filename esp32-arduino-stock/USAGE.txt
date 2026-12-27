@@ -142,10 +142,15 @@ Diagnostic logging:
 Display:
 - GPIO0 button: previous page. Do not hold it during reset or power-on.
 - GPIO35 button: next page.
-- Controls: all digital buttons, D-pad, normalized sticks and analog triggers.
-- Motion: nominal gyro deg/s and accelerometer g, plus raw readings.
-- Touchpad: two contacts, 1920 x 942 surface, origin at top left.
-- Link: approximate battery, USB power, report count and report age.
+- Text is doubled to 12 x 16-pixel cells (2x GLCD font), including status
+  messages, headings, and navigation. Six pages keep readings from clipping:
+  1. Buttons: D-pad and all digital button states.
+  2. Sticks: normalized stick axes and analog trigger pressure.
+  3. Gyro: nominal deg/s and raw XYZ readings.
+  4. Accel: nominal g and raw XYZ readings.
+  5. Touchpad: two contacts, 1920 x 942 surface, origin at top left.
+  6. Link: approximate battery, USB power, report count and report age.
+  Body text uses up to six rows; the footer has its own reserved space.
 The landscape screen refreshes at 20 Hz. Serial telemetry samples at 5 Hz.
 Very brief button presses between refreshes can be missed.
 
