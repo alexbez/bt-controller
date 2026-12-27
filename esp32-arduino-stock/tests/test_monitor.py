@@ -38,6 +38,15 @@ class StockArduinoMonitorTests(unittest.TestCase):
         self.assertNotIn("platform_packages", env)
         self.assertNotIn("extra_scripts", env)
 
+    def test_header_configured_address(self):
+        source = (ROOT / "src/main.cpp").read_text()
+        self.assertIn('#include "config.h"', source)
+        self.assertIn("constexpr const char* target = config::kDs4Address;", source)
+        self.assertIn("monitor::parseAddress(target, address)", source)
+        self.assertIn("ps4_l2cap_connect(address)", source)
+        self.assertNotIn("Preferences", source)
+        self.assertNotIn("settings.", source)
+
     def test_no_cross_project_or_low_level_includes(self):
         for directory in ("src", "include"):
             for path in (ROOT / directory).iterdir():
@@ -45,8 +54,47 @@ class StockArduinoMonitorTests(unittest.TestCase):
                 self.assertNotIn("../esp32", text)
                 self.assertNotIn("Bluepad32", text)
                 self.assertNotIn('#include "esp_', text)
+                # Public SDK APIs are used for logging and Classic discovery.
+                for allowed in ("esp_log.h", "esp_gap_bt_api.h"):
+                    text = text.replace(f"#include <{allowed}>", "")
                 self.assertNotIn("#include <esp_", text)
                 self.assertNotIn("freertos/", text)
+
+    def test_ds4_logging_enabled_before_bluetooth(self):
+        source = (ROOT / "src/main.cpp").read_text()
+        for tag in ("ps4_L2CAP", "ps4_SPP"):
+            statement = f'esp_log_level_set("{tag}", ESP_LOG_DEBUG);'
+            self.assertIn(statement, source)
+            self.assertLess(source.index(statement), source.index("ps4.begin()"))
+
+    def test_page_timeout_and_reconnect_setup(self):
+        source = (ROOT / "src/main.cpp").read_text()
+        timeout = source.index("bluetooth::requestPageTimeout(config::kPageTimeoutSlots)")
+        self.assertLess(source.index("ps4.begin()"), timeout)
+        self.assertLess(timeout, source.index("ps4_l2cap_connect(address)"))
+        self.assertIn("if (!bluetooth::requestPageTimeout", source)
+        self.assertIn("reconnectTimer.reset(millis())", source)
+        self.assertIn("reconnectTimer.due(connected, now, config::kReconnectIntervalMs)", source)
+        self.assertIn("ps4IsConnected()", source)
+        self.assertNotIn("ps4.isConnected()", source)
+
+
+    def test_discovery_before_connecting(self):
+        source = (ROOT / "src/main.cpp").read_text()
+        self.assertLess(source.index("ps4.begin()"),
+                        source.index("bluetooth::beginDiscovery(address)"))
+        setup = source[source.index("void setup()"):source.index("void loop()")]
+        self.assertNotIn("ps4_l2cap_connect(", setup)
+        self.assertIn("!bluetooth::discoveryBusy() && firstConnectionPending && !connected",
+                      source)
+        self.assertIn("!bluetooth::discoveryBusy() && !firstConnectionPending", source)
+        discovery = (ROOT / "src/bluetooth_discovery.cpp").read_text()
+        self.assertIn("ESP_BT_INQ_MODE_GENERAL_INQUIRY", discovery)
+        self.assertIn("ESP_BT_GAP_DISCOVERY_STOPPED", discovery)
+        self.assertIn("CONFIGURED DS4 MATCH", discovery)
+        self.assertIn("esp_err_to_name(result)", discovery)
+        callback = discovery[discovery.index("void gapCallback"):discovery.index("bool beginDiscovery")]
+        self.assertNotIn("Serial.", callback)
 
 
 if __name__ == "__main__":

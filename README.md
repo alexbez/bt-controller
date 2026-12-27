@@ -166,6 +166,33 @@ python -m unittest -v
 
 Tests use synthetic HID reports and do not require a connected controller.
 
+## ESP32 stock Arduino DS4 monitor
+
+The standalone **`esp32-arduino-stock/`** project uses the stock ESP32 Arduino
+core, DS4-32, and TFT_eSPI on the original **LilyGO T-Display V1.1**.
+It was verified on hardware on **2026-12-27**: discovery, both HID channels,
+and live controller input worked after the fixes below.
+This is a separate firmware build from the Bluepad32 variant described next.
+
+- Set the controller's Bluetooth MAC in
+  `esp32-arduino-stock/include/config.h`. The verified address is
+  **`8C:41:F2:AE:E2:B9`**, not the earlier mistyped address ending in `:89`.
+- **Apply the included DS4-32 2.2.0 patch before building a fresh install.**
+  The upstream outgoing connection callback does not send its configuration
+  request, causing a stall after the controller advertises MTU 672.
+  The patch completes configuration, opens the interrupt channel, and prevents
+  retries from replacing channels that are still connecting.
+- A boot-time Bluetooth Classic scan prints addresses, names, RSSI, and a
+  target-match summary. Serial runs at **115200 baud**.
+- The successful hardware capture reached report **#8449** and showed
+  changing sticks, buttons, D-pad, and L2 trigger input.
+
+See **[stock firmware setup and troubleshooting](esp32-arduino-stock/USAGE.txt)**
+for dependency installation, patch application, build/upload commands, tests,
+and the detailed diagnosis. The patch is saved in Git but is **not applied
+automatically**; reinstalling dependencies requires applying it again.
+Machine-local SDK logging changes are not included in the repository.
+
 ## ESP32 Arduino Bluetooth monitor
 
 The Arduino-framework variant is in **`esp32-arduino/`** and targets the

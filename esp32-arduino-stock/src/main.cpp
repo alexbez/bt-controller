@@ -1,9 +1,12 @@
 #include <Arduino.h>
-#include <Preferences.h>
+#include <esp_log.h>
 #include <ps4Controller.h>
 #include <TFT_eSPI.h>
 #include <mutex>
 #include <string.h>
+#include "bluetooth_timing.h"
+#include "bluetooth_discovery.h"
+#include "config.h"
 #include "monitor.hpp"
 
 namespace {
@@ -11,15 +14,17 @@ constexpr uint8_t kPreviousPin = 0;
 constexpr uint8_t kNextPin = 35;
 TFT_eSPI tft;
 TFT_eSprite frame(&tft);
-Preferences settings;
 std::mutex snapshotMutex;
 ps4_t latest{};
 monitor::Session session;
+monitor::ReconnectTimer reconnectTimer;
 monitor::Button previousButton, nextButton;
 bool started = false;
+bool firstConnectionPending = true;
+uint8_t address[6]{};
 bool screenReady = false;
 unsigned page = 0;
-char target[18]{};
+constexpr const char* target = config::kDs4Address;
 uint32_t lastDraw = 0;
 uint32_t lastSerial = 0;
 bool dirty = true;
@@ -42,14 +47,14 @@ void onConnect() {
 void help() {
     Serial.println(
         "\nDS4 monitor / original LilyGO T-Display V1.1\n"
-        "pair AA:BB:CC:DD:EE:FF  Save CONTROLLER Bluetooth address and restart\n"
-        "forget                 Remove saved address and restart\n"
-        "help                   Show these commands\n"
-        "Use a Bluetooth address, not the USB address or the paired host address.\n"
-        "After configuring: unplug controller USB, hold SHARE+PS until flashing.\n"
+        "help                   Show this help\n"
+        "Controller address is defined in include/config.h; rebuild to change it.\n"
+        "Classic discovery runs before connecting; reset the board to scan again.\n"
+        "Unplug controller USB, hold SHARE+PS until flashing.\n"
         "GPIO0: previous page; GPIO35: next page. Release GPIO0 before reset.\n"
         "Pages: controls, motion (uncalibrated), touchpad, link.\n"
         "Serial telemetry is sampled at 5 Hz; TFT at 20 Hz.");
+    Serial.printf("Configured DS4: %s\n", target);
 }
 
 void command(const char* line) {
@@ -57,29 +62,7 @@ void command(const char* line) {
         help();
         return;
     }
-    if (!strcmp(line, "forget")) {
-        if (!settings.remove("controller")) {
-            Serial.println("No saved address, or removal failed.");
-            return;
-        }
-        Serial.println("Address removed. Restarting (Bluetooth bonds are not erased).");
-    } else if (!strncmp(line, "pair ", 5)) {
-        uint8_t address[6];
-        if (!monitor::parseAddress(line + 5, address)) {
-            Serial.println("Invalid address; use six colon-separated unicast hex octets.");
-            return;
-        }
-        if (settings.putString("controller", line + 5) != 17) {
-            Serial.println("Could not save controller address.");
-            return;
-        }
-        Serial.println("Controller address saved. Restarting...");
-    } else {
-        Serial.println("Unknown command. Type help.");
-        return;
-    }
-    Serial.flush();
-    ESP.restart();
+    Serial.println("Unknown command. Type help. Change the DS4 address in include/config.h.");
 }
 
 void pollSerial() {
@@ -132,12 +115,11 @@ void render(const ps4_t& s, const monitor::Session& link, uint32_t now) {
     frame.printf("DS4  %s  %u/4\n", titles[page], page + 1);
     frame.setTextColor(TFT_WHITE, TFT_BLACK);
     if (!started) {
-        frame.println(target[0] ? "Bluetooth start failed" : "Configure using serial:");
-        frame.println("115200 baud, newline");
-        frame.println("pair AA:BB:CC:DD:EE:FF");
-        frame.println("Use CONTROLLER BT address");
+        frame.println("Startup failed");
+        frame.println(target);
+        frame.println("Check serial at 115200");
     } else if (!link.connected) {
-        frame.println("Waiting for controller");
+        frame.println(bluetooth::discoveryBusy() ? "Scanning Bluetooth..." : "Waiting for controller");
         frame.println(target);
         frame.println("Unplug controller USB");
         frame.println("Hold SHARE + PS to pair");
@@ -195,6 +177,10 @@ void render(const ps4_t& s, const monitor::Session& link, uint32_t now) {
 void telemetry(const ps4_t& s, const monitor::Session& link) {
     if (!started) return;
     if (!link.connected) {
+        if (bluetooth::discoveryBusy()) {
+            Serial.printf("Scanning Bluetooth Classic for DS4 %s; hold SHARE+PS.\n", target);
+            return;
+        }
         Serial.printf("Waiting for DS4 %s; hold SHARE+PS to pair.\n", target);
         return;
     }
@@ -237,6 +223,10 @@ void telemetry(const ps4_t& s, const monitor::Session& link) {
 
 void setup() {
     Serial.begin(115200);
+    // The precompiled SDK retains its original runtime defaults.
+    // Enable the source-built DS4 library's diagnostic tags explicitly.
+    esp_log_level_set("ps4_L2CAP", ESP_LOG_DEBUG);
+    esp_log_level_set("ps4_SPP", ESP_LOG_DEBUG);
     pinMode(TFT_BL, OUTPUT);
     digitalWrite(TFT_BL, HIGH);
     pinMode(kPreviousPin, INPUT_PULLUP);
@@ -253,26 +243,30 @@ void setup() {
         Serial.println("Display allocation failed; serial monitor remains available.");
     }
     help();
-    if (!settings.begin("ds4-monitor", false)) {
-        Serial.println("Cannot open persistent settings.");
+    if (!monitor::parseAddress(target, address)) {
+        Serial.println("Invalid DS4 address in include/config.h; correct it and rebuild.");
         return;
     }
-    const String saved = settings.getString("controller", "");
-    uint8_t address[6];
-    if (!monitor::parseAddress(saved.c_str(), address)) return;
-    saved.toCharArray(target, sizeof(target));
     ps4.attachOnConnect(onConnect);
     if (!ps4.begin()) {
         Serial.println("Bluetooth startup failed. Reset the board to retry.");
         return;
     }
+    if (!bluetooth::requestPageTimeout(config::kPageTimeoutSlots)) {
+        Serial.println("Could not queue Bluetooth page timeout; reset the board to retry.");
+        return;
+    }
+    Serial.printf("Page timeout request queued: %lu ms; reconnect interval: %lu ms.\n",
+                  static_cast<unsigned long>(config::kPageTimeoutMs),
+                  static_cast<unsigned long>(config::kReconnectIntervalMs));
     // Register after begin(), which installs the library's object callbacks.
     // The C API supplies a value copy; loop() never reads ps4.data directly.
     ps4SetEventCallback(onReport);
+    if (!bluetooth::beginDiscovery(address)) {
+        Serial.println("Discovery unavailable; controller detection was not verified.");
+    }
     started = true;
-    // DS4-32's begin(mac) attempts to connect before Bluetooth is initialized.
-    // Start first, then supply the REMOTE controller address through its API.
-    ps4_l2cap_connect(address);
+    reconnectTimer.reset(millis());
 }
 
 void loop() {
@@ -288,7 +282,21 @@ void loop() {
     }
     // Poll because DS4-32 does not dispatch all disconnects to the callbacks.
     if (started) {
-        const bool connected = ps4.isConnected();
+        bluetooth::pollDiscovery();
+        // isConnected() also retries every 5 s in DS4-32. Use the side-effect-free
+        // C API so that it cannot overlap our longer paging window.
+        const bool connected = ps4IsConnected();
+        if (!bluetooth::discoveryBusy() && firstConnectionPending && !connected) {
+            // Initialize the library's REMOTE address only after discovery ends.
+            ps4_l2cap_connect(address);
+            reconnectTimer.reset(now);
+            firstConnectionPending = false;
+        } else if (!bluetooth::discoveryBusy() && !firstConnectionPending &&
+                   reconnectTimer.due(connected, now, config::kReconnectIntervalMs)) {
+            Serial.printf("Retrying DS4 connection after %lu ms.\n",
+                          static_cast<unsigned long>(config::kReconnectIntervalMs));
+            ps4_l2cap_reconnect();
+        }
         std::lock_guard<std::mutex> lock(snapshotMutex);
         if (!connected && session.connected) {
             session.disconnect();

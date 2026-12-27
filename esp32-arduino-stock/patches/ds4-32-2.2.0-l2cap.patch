@@ -1,0 +1,277 @@
+--- a/src/ps4_l2cap.c
++++ b/src/ps4_l2cap.c
+@@ -50,12 +50,67 @@
+     NULL
+ };
+ 
+-static tL2CAP_CFG_INFO ps4_cfg_info;
+-
+ bool is_connected = false;
+ static BD_ADDR g_bd_addr;
+ uint16_t l2cap_control_channel = 0;
+ uint16_t l2cap_interrupt_channel = 0;
++static bool link_busy = false;
++static bool outgoing_link = false;
++static bool control_local_configured = false;
++static bool control_remote_configured = false;
++static bool interrupt_local_configured = false;
++static bool interrupt_remote_configured = false;
++
++/* The application may request retries while callbacks run on the BT task. */
++static void ps4_l2cap_abort(uint16_t closed_cid) {
++    uint16_t control = l2cap_control_channel;
++    uint16_t interrupt = l2cap_interrupt_channel;
++    l2cap_control_channel = 0;
++    l2cap_interrupt_channel = 0;
++    control_local_configured = control_remote_configured = false;
++    interrupt_local_configured = interrupt_remote_configured = false;
++    outgoing_link = false;
++    is_connected = false;
++    ps4ConnectEvent(false);
++    if (control && control != closed_cid && !L2CA_DisconnectReq(control)) {
++        ESP_LOGW(ps4_TAG, "Could not queue control disconnect: 0x%02x", control);
++    }
++    if (interrupt && interrupt != closed_cid && !L2CA_DisconnectReq(interrupt)) {
++        ESP_LOGW(ps4_TAG, "Could not queue interrupt disconnect: 0x%02x", interrupt);
++    }
++    __atomic_clear(&link_busy, __ATOMIC_RELEASE);
++}
++
++static bool ps4_l2cap_configure(uint16_t cid) {
++    tL2CAP_CFG_INFO cfg = {0};
++    cfg.mtu_present = true;
++    cfg.mtu = 672;
++    if (!L2CA_CONFIG_REQ(cid, &cfg)) {
++        ESP_LOGE(ps4_TAG, "Could not queue configuration request: 0x%02x", cid);
++        ps4_l2cap_abort(0);
++        return false;
++    }
++    return true;
++}
++
++static void ps4_l2cap_advance(void) {
++    if (!control_local_configured || !control_remote_configured) return;
++    if (outgoing_link && !l2cap_interrupt_channel) {
++        l2cap_interrupt_channel =
++            L2CA_CONNECT_REQ(BT_PSM_HID_INTERRUPT, g_bd_addr, NULL, NULL);
++        if (!l2cap_interrupt_channel) {
++            ESP_LOGE(ps4_TAG, "Could not queue HID interrupt connection");
++            ps4_l2cap_abort(0);
++            return;
++        }
++        ESP_LOGI(ps4_TAG, "Opening HID interrupt channel: 0x%02x", l2cap_interrupt_channel);
++    }
++    if (interrupt_local_configured && interrupt_remote_configured && !is_connected) {
++        is_connected = true;
++        ESP_LOGI(ps4_TAG, "Both HID channels configured; enabling DS4 reports");
++        ps4ConnectEvent(true);
++    }
++}
+ 
+ 
+ /********************************************************************************/
+@@ -99,10 +154,22 @@
+ ** Returns          Result of connection reqiest
+ **
+ *******************************************************************************/
++static long ps4_l2cap_start_control(void) {
++    outgoing_link = true;
++    long cid = L2CA_CONNECT_REQ(BT_PSM_HID_CONTROL, g_bd_addr, NULL, NULL);
++    ESP_LOGI(ps4_TAG, "L2CA_CONNECT_REQ ret=%ld", cid);
++    if (!cid) {
++        ps4_l2cap_abort(0);
++        return -1;
++    }
++    l2cap_control_channel = cid;
++    return cid;
++}
++
+ long ps4_l2cap_connect(BD_ADDR addr) {
++    if (__atomic_test_and_set(&link_busy, __ATOMIC_ACQUIRE)) return -1;
+     memmove(g_bd_addr, addr, sizeof(BD_ADDR));
+-
+-    return ps4_l2cap_reconnect();
++    return ps4_l2cap_start_control();
+ }
+ 
+ /*******************************************************************************
+@@ -115,17 +182,11 @@
+ **
+ *******************************************************************************/
+ long ps4_l2cap_reconnect(void) {
+-    long ret;
+-    ret = L2CA_CONNECT_REQ(BT_PSM_HID_CONTROL, g_bd_addr, NULL, NULL);
+-    ESP_LOGE(ps4_TAG, "L2CA_CONNECT_REQ ret=%d\n", ret);
+-    if (ret == 0) {
++    if (__atomic_test_and_set(&link_busy, __ATOMIC_ACQUIRE)) {
++        ESP_LOGD(ps4_TAG, "Ignoring retry while HID link is connecting or active");
+         return -1;
+     }
+-    l2cap_control_channel = ret;
+-
+-    // is_connected = false;
+-
+-    return ret;
++    return ps4_l2cap_start_control();
+ }
+ 
+ 
+@@ -146,6 +207,7 @@
+ 
+     if (!p_buf) {
+         ESP_LOGE(ps4_TAG, "[%s] allocating buffer for sending the command failed", __func__);
++        return;
+     }
+ 
+     p_buf->length = len + ( sizeof(*hid_cmd) - sizeof(hid_cmd->data) );
+@@ -155,6 +217,8 @@
+ 
+     if (l2cap_control_channel == 0) {
+         ESP_LOGE(ps4_TAG, "[%s] l2cap_control_channel not initialized.", __func__);
++        osi_free(p_buf);
++        return;
+     }
+     result = L2CA_DataWrite(l2cap_control_channel, p_buf );
+ 
+@@ -226,22 +290,31 @@
+ **
+ *******************************************************************************/
+ static void ps4_l2cap_connect_ind_cback (BD_ADDR  bd_addr, uint16_t l2cap_cid, uint16_t psm, uint8_t l2cap_id) {
+-    ESP_LOGI(ps4_TAG, "[%s] bd_addr: %s\n  l2cap_cid: 0x%02x\n  psm: %d\n  id: %d", __func__, bd_addr, l2cap_cid, psm, l2cap_id );
+-
+-    /* Send connection pending response to the L2CAP layer. */
+-    L2CA_CONNECT_RSP(bd_addr, l2cap_id, l2cap_cid, L2CAP_CONN_PENDING, L2CAP_CONN_PENDING, NULL, NULL);
+-
+-    /* Send response to the L2CAP layer. */
+-    L2CA_CONNECT_RSP(bd_addr, l2cap_id, l2cap_cid, L2CAP_CONN_OK, L2CAP_CONN_OK, NULL, NULL);
+-
+-    /* Send a Configuration Request. */
+-    L2CA_CONFIG_REQ(l2cap_cid, &ps4_cfg_info);
+-
++    ESP_LOGI(ps4_TAG, "[%s] cid: 0x%02x psm: %d", __func__, l2cap_cid, psm);
++    uint16_t* channel;
+     if (psm == BT_PSM_HID_CONTROL) {
+-        l2cap_control_channel = l2cap_cid;
++        channel = &l2cap_control_channel;
+     } else if (psm == BT_PSM_HID_INTERRUPT) {
+-        l2cap_interrupt_channel = l2cap_cid;
++        channel = &l2cap_interrupt_channel;
++    } else {
++        L2CA_CONNECT_RSP(bd_addr, l2cap_id, l2cap_cid, L2CAP_CONN_NO_PSM, 0, NULL, NULL);
++        return;
++    }
++    if (*channel || (__atomic_load_n(&link_busy, __ATOMIC_ACQUIRE) &&
++                     memcmp(g_bd_addr, bd_addr, sizeof(BD_ADDR)))) {
++        L2CA_CONNECT_RSP(bd_addr, l2cap_id, l2cap_cid, L2CAP_CONN_NO_RESOURCES, 0, NULL, NULL);
++        return;
+     }
++    if (!__atomic_test_and_set(&link_busy, __ATOMIC_ACQUIRE)) {
++        memcpy(g_bd_addr, bd_addr, sizeof(BD_ADDR));
++        outgoing_link = false;
++    }
++    *channel = l2cap_cid;
++    if (!L2CA_CONNECT_RSP(bd_addr, l2cap_id, l2cap_cid, L2CAP_CONN_OK, 0, NULL, NULL)) {
++        ps4_l2cap_abort(0);
++        return;
++    }
++    ps4_l2cap_configure(l2cap_cid);
+ }
+ 
+ 
+@@ -257,6 +330,14 @@
+ *******************************************************************************/
+ static void ps4_l2cap_connect_cfm_cback(uint16_t l2cap_cid, uint16_t result) {
+     ESP_LOGI(ps4_TAG, "[%s] l2cap_cid: 0x%02x\n  result: %d", __func__, l2cap_cid, result );
++    if (!l2cap_cid || (l2cap_cid != l2cap_control_channel &&
++                      l2cap_cid != l2cap_interrupt_channel)) return;
++    if (result != L2CAP_CONN_OK) {
++        ps4_l2cap_abort(l2cap_cid);
++        return;
++    }
++    /* Outgoing connections need our configuration request as well as the peer's. */
++    ps4_l2cap_configure(l2cap_cid);
+ }
+ 
+ 
+@@ -271,15 +352,21 @@
+ **
+ *******************************************************************************/
+ void ps4_l2cap_config_cfm_cback(uint16_t l2cap_cid, tL2CAP_CFG_INFO *p_cfg) {
++    if (!l2cap_cid || (l2cap_cid != l2cap_control_channel &&
++                      l2cap_cid != l2cap_interrupt_channel)) return;
++    if (!p_cfg) {
++        ps4_l2cap_abort(0);
++        return;
++    }
+     ESP_LOGI(ps4_TAG, "[%s] l2cap_cid: 0x%02x\n  p_cfg->result: %d", __func__, l2cap_cid, p_cfg->result );
+-
+-    /* The ps4 controller is connected after    */
+-    /* receiving the second config confirmation */
+-    bool prev_is_connected = is_connected;
+-    is_connected = l2cap_cid == l2cap_interrupt_channel;
+-    if (prev_is_connected != is_connected) {
+-        ps4ConnectEvent(is_connected);
++    if (p_cfg->result == L2CAP_CFG_PENDING) return;
++    if (p_cfg->result != L2CAP_CFG_OK) {
++        ps4_l2cap_abort(0);
++        return;
+     }
++    if (l2cap_cid == l2cap_control_channel) control_local_configured = true;
++    else interrupt_local_configured = true;
++    ps4_l2cap_advance();
+ }
+ 
+ 
+@@ -294,11 +381,24 @@
+ **
+ *******************************************************************************/
+ void ps4_l2cap_config_ind_cback(uint16_t l2cap_cid, tL2CAP_CFG_INFO *p_cfg) {
++    if (!l2cap_cid || (l2cap_cid != l2cap_control_channel &&
++                      l2cap_cid != l2cap_interrupt_channel)) return;
++    if (!p_cfg) {
++        ps4_l2cap_abort(0);
++        return;
++    }
+     ESP_LOGI(ps4_TAG, "[%s] l2cap_cid: 0x%02x\n  p_cfg->result: %d\n  p_cfg->mtu_present: %d\n  p_cfg->mtu: %d", __func__, l2cap_cid, p_cfg->result, p_cfg->mtu_present, p_cfg->mtu );
+ 
+     p_cfg->result = L2CAP_CFG_OK;
+ 
+-    L2CA_ConfigRsp(l2cap_cid, p_cfg);
++    if (!L2CA_ConfigRsp(l2cap_cid, p_cfg)) {
++        ps4_l2cap_abort(0);
++        return;
++    }
++    if (p_cfg->flags & 1) return;
++    if (l2cap_cid == l2cap_control_channel) control_remote_configured = true;
++    else interrupt_remote_configured = true;
++    ps4_l2cap_advance();
+ }
+ 
+ 
+@@ -314,11 +414,13 @@
+ *******************************************************************************/
+ void ps4_l2cap_disconnect_ind_cback(uint16_t l2cap_cid, bool ack_needed) {
+     ESP_LOGI(ps4_TAG, "[%s] l2cap_cid: 0x%02x\n  ack_needed: %d", __func__, l2cap_cid, ack_needed );
+-    is_connected = false;
+     if (ack_needed) {
+         L2CA_DisconnectRsp(l2cap_cid);
+     }
+-    ps4ConnectEvent(is_connected);
++    if (l2cap_cid && (l2cap_cid == l2cap_control_channel ||
++                     l2cap_cid == l2cap_interrupt_channel)) {
++        ps4_l2cap_abort(l2cap_cid);
++    }
+ }
+ 
+ 
+@@ -334,6 +436,10 @@
+ *******************************************************************************/
+ static void ps4_l2cap_disconnect_cfm_cback(uint16_t l2cap_cid, uint16_t result) {
+     ESP_LOGI(ps4_TAG, "[%s] l2cap_cid: 0x%02x\n  result: %d", __func__, l2cap_cid, result );
++    if (l2cap_cid && (l2cap_cid == l2cap_control_channel ||
++                     l2cap_cid == l2cap_interrupt_channel)) {
++        ps4_l2cap_abort(l2cap_cid);
++    }
+ }
+ 
+ 

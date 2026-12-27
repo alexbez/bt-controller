@@ -2,10 +2,21 @@ DS4 monitor: LilyGO TTGO T-Display V1.1 (original ESP32)
 
 This directory is a standalone PlatformIO project. It uses the stock Arduino
 core and registry libraries satyaand/DS4-32 and bodmer/TFT_eSPI. Dependencies
-have no version pins, custom download URLs, framework replacements, or local
-patches. No files or headers from sibling projects are needed.
+have no version pins, custom download URLs, or framework replacements.
+DS4-32 2.2.0 has a local L2CAP handshake patch described below.
+No files or headers from sibling projects are needed.
 
-From the repository root:
+Fresh dependency installation (from the repository root):
+  pio pkg install -d esp32-arduino-stock
+  patch --batch --forward --fuzz=0 -p1 \
+    -d esp32-arduino-stock/.pio/libdeps/lilygo-t-display/DS4-32 \
+    < esp32-arduino-stock/patches/ds4-32-2.2.0-l2cap.patch
+
+The patch targets DS4-32 2.2.0. Check the installed version if the patch fails;
+do not ignore rejected hunks or apply it twice. Dependency versions remain
+unpinned, so a newer registry release may need a reviewed patch update.
+
+Build, upload, and monitor (from the repository root):
   pio run -d esp32-arduino-stock
   pio run -d esp32-arduino-stock -t upload
   pio device monitor -d esp32-arduino-stock
@@ -14,20 +25,119 @@ Uploading is a separate, explicit step. Add --upload-port to the upload command
 or --port to the monitor command if several serial devices are attached.
 
 First connection:
-1. Obtain the CONTROLLER's Bluetooth address, for example from macOS Bluetooth
-   device information while paired to the Mac. Do not use the Mac's address,
+1. The CONTROLLER's Bluetooth address is defined by config::kDs4Address in
+   include/config.h, currently 8C:41:F2:AE:E2:B9. To use another controller,
+   edit that constant, then rebuild and upload. Do not use the Mac's address,
    a console/master address, or a USB device identifier.
 2. Open the serial monitor at 115200 baud with newline line endings.
-3. Send: pair AA:BB:CC:DD:EE:FF
-   Replace the example with the controller's address. The board saves it and
-   restarts. There is no automatic address discovery in this implementation.
+3. The board scans for discoverable Bluetooth Classic devices, prints the
+   results, then attempts to connect to the configured address.
 4. Disconnect the controller's USB cable and other Bluetooth hosts. Hold
    SHARE + PS until the light bar flashes. Keep it close to the board.
 5. After connection, press PS to reconnect. Repeat SHARE + PS if needed.
 
-Type help for commands. Type forget to delete the saved target address and
-restart; this does not erase Bluetooth bonds or other flash contents.
-The address is stored in the ds4-monitor Preferences namespace.
+Type help to display instructions and the configured address. Serial pair and
+forget commands are no longer used. Previously saved target addresses are
+ignored; existing Bluetooth bonds and other flash contents are not erased.
+
+Bluetooth discovery:
+- A general Classic inquiry runs once per boot, before outgoing connections.
+  Put the DS4 in SHARE + PS pairing mode before resetting the ESP32.
+- Inquiry lasts 12.8 seconds by default (kDiscoveryInquiryLength in config.h,
+  measured in 1.28-second units). SDK name lookups can extend discovery.
+  Connection attempts and retry timers remain paused until discovery finishes.
+- Serial prints each result's MAC address, name when available, and RSSI.
+  A matching MAC is marked CONFIGURED DS4 MATCH. The summary says DETECTED
+  or NOT OBSERVED for the configured address; this is not proof of pairing.
+- Names may arrive in a later result; repeated entries can describe the same
+  device. Missing names/RSSI are shown as unknown. Names are limited to 63
+  bytes, and terminal control characters are replaced with question marks.
+- Results use a bounded queue; any dropped log entries are counted. A match
+  is still recorded even if its individual log entry is dropped.
+- NOT OBSERVED means no matching response was received in this scan, not
+  that the address is definitely wrong. Check pairing mode and other hosts.
+  If a Wireless Controller appears at another address, inspect it and update
+  kDs4Address manually if appropriate. The scan never changes the target.
+- Reset the ESP32 to repeat the scan. The display indicates when scanning.
+  If registration/start fails, the error is logged and normal connection
+  attempts continue without claiming the controller was detected.
+
+Connection timing:
+- include/config.h requests a 10.24-second controller page timeout
+  (kPageTimeoutSlots = 0x4000; each slot is 0.625 ms), instead of 5.12 seconds.
+- Reconnect attempts are spaced 15 seconds apart by kReconnectIntervalMs,
+  avoiding the library's built-in five-second retry during the paging window.
+  The patched library rejects duplicate requests while an HID link is
+  connecting, configuring, or active, so retries cannot overwrite its CIDs.
+- The timeout command is queued after Bluetooth startup and before connecting.
+  If it cannot be queued, startup stops and prints a diagnostic.
+  A queued command does not confirm that the controller applied the setting;
+  verify the elapsed request-to-failure time in a hardware serial capture.
+- This uses the internal Bluedroid BTM_WritePageTimeout API from the stock
+  ESP-IDF 4.4 / Arduino 2.x library. Framework updates must revalidate it.
+- A longer timeout cannot fix an incorrect address or an unavailable DS4.
+
+Diagnosis and verified fix (2026-12-27):
+- There were two separate problems. The initial configured MAC ended in :89,
+  but Classic discovery found the actual controller at 8C:41:F2:AE:E2:B9.
+  Correcting it changed the first connection result from failure to success.
+- With the correct MAC, the control channel connected and the DS4 advertised
+  MTU 672, but configuration stalled and the channel disconnected about
+  30 seconds later. MTU 672 was not the problem: the outgoing connection
+  confirmation callback logged success without sending L2CA_CONFIG_REQ().
+- Configuration is bidirectional. Replying to the controller's request alone
+  does not finish the host's configuration or create the HID interrupt channel.
+  Timed retries also opened extra control channels before setup had finished.
+- Raising the page timeout from 5.12 to 10.24 seconds was verified in hardware
+  but did not repair the missing handshake. The address correction and the
+  L2CAP patch below were needed for the working connection.
+- Result 4 in a connection callback is context-dependent: Bluedroid can forward
+  HCI 0x04 (Page Timeout) as well as L2CAP result 4 (No Resources).
+  A returned CID such as 64/65 is not an error code or proof of connection.
+
+DS4-32 handshake patch:
+- The installed .pio/libdeps/lilygo-t-display/DS4-32/src/ps4_l2cap.c is patched.
+  Successful outgoing connections now send a configuration request with MTU
+  672. Both configuration directions must succeed before the channel is ready.
+- The outgoing path opens the HID interrupt channel after configuring the
+  control channel. HID reporting is enabled only when both channels are ready.
+  Failed/disconnected links clear state and tear down the other channel.
+- The patch is saved in patches/ds4-32-2.2.0-l2cap.patch. It is not applied
+  automatically. A dependency reinstall can replace the edited source.
+  To reapply it, from this directory with DS4-32 2.2.0 installed, run:
+    patch --batch --forward --fuzz=0 -p1 \
+      -d .pio/libdeps/lilygo-t-display/DS4-32 \
+      < patches/ds4-32-2.2.0-l2cap.patch
+  Run the tests and rebuild afterward. Do not apply it blindly to new versions.
+- Handshake regression tests compile the actual installed C source with mocked
+  Bluetooth calls, including sanitizer checks. They require installed library
+  headers and a host C compiler. These tests do not prove radio interoperability.
+
+Hardware verification (2026-12-27):
+- Built and uploaded using Espressif32 6.13.0, Arduino ESP32 2.0.17,
+  DS4-32 2.2.0, and TFT_eSPI 2.5.43 for lilygo-t-display.
+- Discovery reported 79 responses, zero dropped log entries, and the
+  configured DS4 DETECTED.
+- Control channel 0x40 and interrupt channel 0x42 connected and configured
+  with result 0. Serial then printed:
+    Both HID channels configured; enabling DS4 reports
+- Controller telemetry continued through at least DS4 #8449. Changing sticks,
+  buttons, D-pad, and L2 trigger input were observed during the 90-second
+  capture. This verifies initial connection and live input, not every feature
+  or long-term/reboot reconnection behavior.
+- All 10 host tests passed, including address/name parsing, discovery queue
+  handling, handshake callback ordering, failure cleanup, duplicate retries,
+  sanitizer checks, and exact patch reversal/reapplication.
+
+Diagnostic logging:
+- CORE_DEBUG_LEVEL=4 enables Arduino debug output.
+- The local installed SDK's dio_qspi/include/sdkconfig.h has also been changed
+  to allow debug logs. This shared, machine-local change is not part of Git
+  and may be overwritten by a framework update or reinstall.
+- Startup enables the ps4_L2CAP and ps4_SPP log tags before Bluetooth starts.
+  Precompiled SDK libraries still have their original compiled-in log limits.
+- These machine-local SDK logging changes were diagnostic only; they are not
+  the handshake fix and are not reproduced by checking out this repository.
 
 Display:
 - GPIO0 button: previous page. Do not hold it during reset or power-on.
@@ -41,8 +151,11 @@ Very brief button presses between refreshes can be missed.
 
 Limitations:
 - Original ESP32 only; not the T-Display-S3 or other BLE-only chips.
-- Bluetooth behavior and decoding come from the unmodified DS4-32 library.
-  No hardware connection test has been performed for this project.
+- HID behavior and decoding come from DS4-32 with the handshake patch above;
+  the application manages reconnect timing and requests the page timeout.
+  Hardware discovery identified Wireless Controller at 8C:41:F2:AE:E2:B9.
+  Earlier captures timed out while targeting the incorrect address ending
+  in :89. Discovery alone does not verify a successful HID connection.
 - DS4-32 exposes a fixed full-report layout, not report lengths or validity
   flags. This monitor cannot reliably identify truncated/basic reports.
   Advanced telemetry should only be trusted once full reports are flowing.

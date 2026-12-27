@@ -1,0 +1,2 @@
+# The dependency uses CRLF; patch context must retain those exact bytes.
+*.patch -text -whitespace

@@ -72,6 +72,26 @@ struct Button {
     }
 };
 
+struct ReconnectTimer {
+    uint32_t lastAttemptAt = 0;
+
+    void reset(uint32_t now) {
+        lastAttemptAt = now;
+    }
+
+    bool due(bool connected, uint32_t now, uint32_t interval) {
+        // Start a fresh delay after a connection drops, rather than reconnecting
+        // immediately because the previous attempt was a long time ago.
+        if (connected) {
+            reset(now);
+            return false;
+        }
+        if (static_cast<uint32_t>(now - lastAttemptAt) < interval) return false;
+        reset(now);
+        return true;
+    }
+};
+
 // A reconnect must receive a fresh report before old values can be displayed.
 struct Session {
     bool connected = false;
